@@ -234,6 +234,9 @@ Mutations live in `<entity>-mutations.ts`.
 - One variables object: `mutate({ title, body })`.
 - Do not write optimistic cache updates for forms, dialogs, or redirects. Use them only for an instant toggle. Prefer invalidate after the mutation.
 - `setQueryData` is the exception: instant toggle, or the mutation returns the exact cached row.
+- An optimistic cache update does all four: `onMutate` cancels the query, snapshots it, and writes the guess. `onError` restores the snapshot. `onSettled` invalidates.
+- When related optimistic mutations can overlap, share a `mutationKey` prefix. Invalidate only when `isMutating` for that prefix is 1, so a refetch never undoes a change still in flight.
+- Check the current callback signatures in [Optimistic Updates](https://tanstack.com/query/latest/docs/framework/react/guides/optimistic-updates) and [Concurrent Optimistic Updates](https://tkdodo.eu/blog/concurrent-optimistic-updates-in-react-query).
 
 ### Infinite queries
 
