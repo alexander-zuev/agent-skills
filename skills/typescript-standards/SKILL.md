@@ -316,6 +316,18 @@ Before adding a field:
 Allow redundancy only for external compatibility, immutable audit snapshots, measured performance, or unavailable private source data.
 Identify the canonical source. Synchronize atomically and enforce the invariant where possible. Test disagreement cases.
 
+### New types and interfaces
+
+Before you add a type or interface, follow this decision tree:
+
+1. **Search.** Find existing types for the same concept: domain models, entity data, schema-inferred types, repository return types, and message payloads.
+2. **Found, same concept:** use the existing type. A function that reads fewer fields still takes the existing type.
+3. **Found, a field is missing:** add the field to the existing type if it is a fact of that concept.
+4. **Found, but it cannot be used:** state the reason in one line. Valid reasons are a different concept, a transport or external contract, or a layer boundary. Then keep the new type and name the difference.
+5. **Not found:** it is a new concept. Name it with the domain term, place it in the owning layer, and get approval for the name.
+
+A type that copies the fields of an existing type under a new name is a defect. Example: `MarketingEmailAccount` repeated `UserAccount`, so the policy now takes `UserAccount`.
+
 ## State machines and boolean blindness
 
 When an entity has meaningful lifecycle states, model them with tagged unions or equivalent value classes.
@@ -453,6 +465,7 @@ Before coding:
 - Read existing conventions for errors, schemas, tests, adapters, telemetry, and module layout.
 - Classify each changed concern as Domain Module, Application Service Module, Adapter Module, or composition-root wiring.
 - Reuse existing Domain Modules, Application Services, and Adapters before creating new ones.
+- Run the decision tree in "New types and interfaces" before you add a type or interface.
 - Define effect dependencies as narrow, application-owned ports; keep raw external types in Adapters or the composition root.
 - Parse inputs at the edge and use domain types internally.
 - Avoid raw DTOs, raw IDs, nullable bags, and `Partial<T>` in core/application logic.
