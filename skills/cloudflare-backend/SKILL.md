@@ -172,6 +172,7 @@ An identified operational entrypoint dispatches into the application and convert
 Base message facts:
 - `type: 'command' | 'event' | 'query'` discriminant + `name` literal + optional `userId` (observability).
 - `id` is `uuid | externalMessageId`. External ids are namespaced provider keys — `stripe:event:evt_123` — giving provider-keyed idempotency for webhooks. Factories (`createCommand(...)`) default the uuid. `[detect base.messages.ts]`: current generation uses `z.uuidv7()` (time-ordered); older uses `z.uuidv4()`.
+- `[detect defineMessages]` keyed commands: when the message definition supports `{ schema, key: (payload) => [...] }`, every command with an idempotency need declares its key there. The factory derives the ID from the payload. Callers never build an ID, such as ``createCommand(name, payload, `prefix:${key}`)``. The key lists the payload values that make one intent: a natural key when a repeat is the same intent, or a client idempotency key in the payload when the same payload can be a new intent, such as pause, resume, pause.
 - `[detect]` message location: shared with client → `packages/core/src/domain/**`; server-only → `apps/<app>/src/server/domain/messages/`.
 - Payload IDs use branded schemas (`UserIdSchema`, `ProductIdSchema`); Zod v4 helpers (`z.uuid()`, `z.uuidv7()`, `z.iso.datetime()`).
 

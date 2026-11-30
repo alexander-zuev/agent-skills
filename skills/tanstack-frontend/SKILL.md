@@ -438,6 +438,28 @@ const [menuTarget, setMenuTarget] = useState<string | null>(null)
 
 ---
 
+## Code Loading
+
+A page's first JS contains only the code that every visitor of that page needs for its first screen. Load all other code when it is needed.
+The browser downloads and runs the first JS before the page answers a tap, so each extra kB delays every visitor.
+
+Ask two questions about each module that the first JS imports:
+
+1. Does every visitor of this page need it? If not, load it only for the visitors who need it, such as signed-in callers.
+2. Does the first screen need it? If not, load it at the moment of use: after a tap, after hydration, or when a dialog opens.
+
+| Code | Load with |
+| -- | -- |
+| A route's page | TanStack automatic code splitting. By default it splits `component`, `errorComponent`, and `notFoundComponent`, not `loader`, `head`, `context`, or `beforeLoad`. |
+| A React component for some visitors, or shown after a tap | `lazy()` + `<Suspense>` at the point where the paths split. For a tap, start the `import()` on hover or focus. |
+| A library used after an action (SDK, encoder, payment) | `import()` at the call site. Wrap it in `createClientOnlyFn` when the server must not bundle it. |
+| Analytics | `import()` after hydration. |
+
+Code in `loader`, `head`, `context`, `beforeLoad`, and root providers is in the first JS of every page. Keep heavy imports out of them; let the server send finished values in loader data.
+A `lazy()` module that the server renders loads during hydration, one request after the route chunks. The HTML does not change; that part becomes interactive later.
+
+---
+
 ## Design System
 
 Stack: **Tailwind CSS v4** (`@theme`) + **`@radix-ui/colors`** scales + **shadcn-style components** (cva variants, `tailwind-merge`) on **Base UI / Radix primitives**.
