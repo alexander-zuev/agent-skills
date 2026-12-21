@@ -22,7 +22,6 @@ Works in Claude Code, Codex, Cursor, and any agent that supports the [Agent Skil
 | [`tanstack-frontend`](skills/tanstack-frontend/SKILL.md) | React and TanStack Start frontends with Feature-Sliced Design |
 | [`composition-root`](skills/composition-root/SKILL.md) | Dependency injection for Cloudflare bindings |
 | [`tech-spec`](skills/tech-spec/SKILL.md) | A typed architecture spec before code |
-| [`product-research`](skills/product-research/SKILL.md) | Validating product ideas with evidence |
 
 ```mermaid
 mindmap
@@ -59,11 +58,6 @@ mindmap
       Typed contracts
       Call stacks and data flow
       Red-green test plan
-    product-research
-      Reddit pain points
-      Competitor reviews
-      Market signals
-      Scored idea list
 ```
 
 Also inside: expand-and-contract migrations, optimistic concurrency, published-contract deprecation, cursor pagination, and Effect support.

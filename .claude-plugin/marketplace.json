@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "agent-skills",
-      "description": "TypeScript standards, Cloudflare backend, TanStack frontend, composition root, tech spec, and product research skills",
+      "description": "TypeScript standards, Cloudflare backend, TanStack frontend, composition root, and tech spec skills",
       "source": "./",
       "strict": false,
       "skills": [
@@ -17,8 +17,7 @@
         "./skills/cloudflare-backend",
         "./skills/tanstack-frontend",
         "./skills/composition-root",
-        "./skills/tech-spec",
-        "./skills/product-research"
+        "./skills/tech-spec"
       ]
     }
   ]
