@@ -35,6 +35,12 @@ Before writing general-purpose logic, identify which runtime, framework, SDK, or
 Check its exports and documentation. Consider a maintained library if the stack has no suitable capability.
 Write custom logic last, with a reason.
 
+**Banned code patterns (hard rule, all projects):**
+- Never use `#private` class fields.
+- Never create a `new Promise` and call its stored `resolve` or `reject` later from callbacks.
+- Never add a manual `setTimeout` to end a wait or reject a promise.
+- Use the library's own promise, timeout, and retry API. Add no class, wrapper, or catch on top of a vendor component unless asked.
+
 An owned operation must answer only when its promised effect exists.
 Fix that operation instead of adding downstream polling, deferred registries, or completion waiters.
 Bridge an event to a promise only at its owner, when the event source cannot provide completion directly.
@@ -417,7 +423,7 @@ It is the default for every project. A project testing document records only exc
 
 ## TypeScript style and safety
 
-No `any`, no non-null assertions, and no `as` cast without a `SAFETY:` comment. Before you write or review TypeScript, read [style and files](references/style-and-files.md). It covers compiler settings, casts, imports, exports, and file names.
+No `any`, no non-null assertions, and no `as` cast without a `SAFETY:` comment. Oxlint (`anti-slop` and `typescript/*`) enforces mechanical safety rules automatically; keep this skill focused on design boundaries and read [style and files](references/style-and-files.md) for compiler settings, casts, imports, exports, and file names.
 
 ## Comments and JSDoc
 
@@ -440,7 +446,11 @@ State the removal condition, why the path remains, and how verification proves r
 
 Use `apps/` for applications and `packages/` for shared code.
 Workspace dependency direction is `packages → ∅` and `apps → packages`. Never import between applications.
-Core exports shared types, schemas, constants, and common logic.
+Inside `packages/core/src/`, keep `domain/` and `contracts/` strictly separated:
+
+- **`packages/core/src/domain/`**: shared pure domain types, branded IDs, value objects, and client+server state guards (such as `canRetry`, `isAwaitingReview`, or pure planning functions). Never place RPC input/output schemas or vendor SDK types here.
+- **`packages/core/src/contracts/`**: pure transport and RPC input/output schemas shared across boundaries. Never place business calculations, formatting helpers, or vendor SDK types (`stripe`, `telnyx`, `resend`) here — especially never under `@<scope>/core/client`.
+
 Use `workspace:*` for local dependencies. Follow AGENTS.md for third-party version and catalog management.
 Build shared dependencies before consumers through the project's scripts or task graph.
 
@@ -456,7 +466,7 @@ Resource creation and cleanup should be explicit and owned by bootstrap/imperati
 
 Avoid mutable singletons/global state. Constants and pure lookup tables are fine. If a singleton is required by a framework/runtime, isolate it at the boundary.
 
-Inject `Clock` / `Random` services into dependency-bearing modules. Pure domain functions may accept explicit `now` / random values.
+Ban zero-arg `new Date()` and ambient randomness inside `domain/` and `application/` modules. Pure domain functions accept explicit `at: Date` / random arguments; application handlers read time from an injected `Clock` (`deps.now()` / `clock.now()`).
 
 ## Quick agent checklist
 

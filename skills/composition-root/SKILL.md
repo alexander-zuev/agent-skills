@@ -71,7 +71,8 @@ Rules:
 
 - Use domain inputs and parsed outputs, not raw keys, strings, request objects, or binding options.
 - Expose only operations required by real callers.
-- Keep each service's dependency object exact; never create a shared mega-bag or rename `Env` to `Dependencies`.
+- Keep each service's dependency object exact; never create a shared mega-bag, import `AppDeps` from `infrastructure/` into `application/`, or rename `Env` to `Dependencies`. Declare narrow port types in `application/` (or `domain/`) and let TypeScript structural typing wire the concrete container at the composition root.
+- Separate read-only and transactional write repositories, and never expose a raw database handle (`db`) or `env: Env` on inner dependency bags.
 - Put platform serialization, keyspaces, pagination tokens, TTLs, metadata, and output parsing in the binding adapter.
 - Let the application service own policy. The adapter translates failures precisely enough for the service to distinguish recoverable conditions from corruption and defects.
 - Inject `Tracer` into services and adapters that create spans; do not add it to every method signature.
@@ -120,10 +121,11 @@ At each composition root, in order:
 6. Invoke the service through a thin protocol adapter.
 7. Map results and safe errors to the external contract.
 
-For TanStack Start:
+For TanStack Start and multi-runtime Workers:
 
-- Build the graph in `src/server.ts` with one factory, such as `createAppDeps(env, ctx)`, for each fetch, queue, and scheduled invocation.
-- Pass it to the Start handler as request context, and declare its type through `Register`.
+- Build the Worker graph in `src/server.ts` with one invocation factory (such as `createWorkerContainer(env, ctx)`) for HTTP fetch, queue, and scheduled invocations.
+- Give each stateful Durable Object that owns local storage or socket state its own scoped container and bus (such as `createVoiceAgentContainer(env, ctx, storage, playback)`). Never put DO-only dependencies onto the Worker's shared container as optional or throwing getters.
+- Pass the container to the Start handler as request context, and declare its type through `Register`.
 - Server functions and middleware read exact capabilities from `context.deps`. They never read `env` or a binding name.
 - Inject the tracer used by root tracing middleware instead of creating unrelated tracers deeper in the app.
 

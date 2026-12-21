@@ -66,23 +66,32 @@ Older projects keep models under features or lib. Do not restructure unrelated c
 
 `[detect]` design-system location: a shared `packages/ui` workspace package (pure primitives + token stylesheets, consumed by multiple apps) and/or app-local `src/ui/components/`. App-local components may be organized by domain (`auth/`, `media/`) or by kind (`controls/`, `overlays/`, `feedback/`, …) — follow the existing folders, don't invent a taxonomy.
 
+### FSD House Rules (authoritative over generic `feature-sliced-design`)
+
+These rules resolve all conflicts between this skill and generic FSD v2.1 guidance:
+
+1. **Extraction rule (from FSD v2.1):** place single-page CRUD query/mutation files, forms, and tools inside `pages/<page>/`. Create an `entities/` or `features/` slice only when **2+ consumers** share it or when it owns a reusable domain model with business rules. Never create an entity slice just to mirror a single screen's CRUD endpoints.
+2. **Direct file imports (no `index.ts` barrels):** import target files directly; do not add slice barrels merely to match an FSD diagram.
+3. **React-free and Router-free `entities/`:** `entities/` holds types, pure domain models, and shared query/mutation factories. It never imports React, JSX, `ui/`, or TanStack Router (`notFound()`, `Link`, etc.).
+4. **Layout:** keep entity folders flat (`<entity>-queries.ts`, `<entity>-mutations.ts`, domain files) and features organized by `components/`, `hooks/`, `models/`, `queries/` (or flat when small).
+5. **Shared split:** `ui/` + `lib/` + browser-safe workspace packages act as FSD's `shared/` layer. Imports point strictly downward: `ui/` never imports `features/`, `entities/`, or `server/`; `lib/` never imports `entities/`, `features/`, or `server/infrastructure/`.
+
 ### Layer rules
 
 1. Routes are thin adapters — they configure the route and render a page.
-2. Pages compose features — no inline services; marketing/landing pages may own local `sections/` and `components/` subtrees.
-3. Features own action workflows, components, and hooks. Entities own reusable business data and its query/mutation factories.
-4. UI components are pure — no API calls, no business logic, no feature imports.
-5. Place business data by entity ownership. Use reuse count to decide whether presentation code stays local or becomes shared.
+2. Pages compose features and own single-screen logic (forms, local CRUD queries/mutations, screen-only helpers); marketing/landing pages may own local `sections/` and `components/` subtrees.
+3. Features own reusable action workflows, components, and hooks. Entities own reusable business domain models and multi-consumer query/mutation factories.
+4. UI components are pure — no API calls, no server-function calls, no business logic, no feature or entity imports.
+5. Place business data by reuse and ownership: single-page CRUD stays in the page; shared domain data lives in `entities/`.
 
 ```
 ✅ page → feature · feature → entity/model · feature → ui · entity → lib · hook → query factory
-❌ ui component → feature · entity → feature · page → direct API call · circular feature pairs
+❌ ui → feature/server · lib → entity/server-infra · entity → react/router/ui/feature · feature → sibling feature · entity → sibling entity
 ```
 
 Entity slices must not import sibling entity slices. Feature slices must not import sibling feature slices.
-Coordinate relationships in the consuming feature or page. Put shared contracts in the browser-safe core package when appropriate.
+Coordinate relationships in the consuming feature or page (via composition/slots or shared state in a lower layer). Put shared client+server domain rules and state guards in `@<scope>/core/client` (`packages/core/src/domain/`), never mirrored by hand in `entities/` or `features/`.
 Use FSD's explicit `@x` entity API only when the project already adopts it and a domain relationship requires it.
-Read the official [FSD layers](https://feature-sliced.design/docs/reference/layers) guidance before adding or changing entity boundaries.
 
 Pages stay within 100 lines for app pages. Marketing pages may run longer; do not restructure them without scope.
 
@@ -133,9 +142,10 @@ Rules that follow. The article supports a domain object with no UI data, built f
 A component that shows one query reads it directly: with `useQuery` it branches on `isPending`, `isError`, and `data`; with `useSuspenseQuery` its boundaries own loading and errors (see Async State Rendering). Request state becomes a domain fact only when it feeds an entity.
 
 1. **The domain model receives domain values only.** An entity type or class never receives a query's or mutation's shape, imported or re-typed: no `status`, `variables`, `data`, `error`, `isPending`, or `refetch`. Those describe how the data travels, not what the business means.
-2. **The data layer converts the payload; the hook converts the request state.** `queryFn` turns the response into domain objects. The hook turns TanStack state into domain facts before it builds an entity: `data → AdmittedCall`, `error → refused`, `status === "pending"` → no admitted call yet.
-3. **The hook joins; the domain model decides.** When several sources (queries, mutations, an SDK, local state) form one concept, the hook passes their domain values to one entity. The entity derives the rules, such as status or permissions. The hook holds no business rule itself.
-4. **A domain class is immutable.** The hook builds it during render from current values. It is never updated in place and never subscribed to.
+2. **Never pass raw `UseQueryResult`, `UseInfiniteQueryResult`, or `UseMutationResult` as React component props.** Map request state into a discriminated view union (such as `{ status: 'pending' } | { status: 'ready'; ... } | { status: 'failed'; ... }`) inside the owning page or feature hook before passing props to components.
+3. **The data layer converts the payload; the hook converts the request state.** `queryFn` turns the response into domain objects and throws domain errors (never Router control flow like `notFound()`). The hook turns TanStack state into domain facts before it builds an entity: `data → AdmittedCall`, `error → refused`, `status === "pending"` → no admitted call yet.
+4. **The hook joins; the domain model decides.** When several sources (queries, mutations, an SDK, local state) form one concept, the hook passes their domain values to one entity. The entity derives the rules, such as status or permissions. The hook holds no business rule itself.
+5. **A domain class is immutable.** The hook builds it during render from current values. It is never updated in place and never subscribed to.
 
 ```typescript
 // ❌ mapping in the route — 20 lines, still wrong
@@ -506,7 +516,10 @@ For typography, spacing, surfaces, and interaction rules, read [visual design](r
 
 ### Storybook
 
-- Framework package: `@storybook/tanstack-react` — `Meta`/`StoryObj` imported from it; typed meta: `const meta: Meta<typeof Component> = {...}`.
+- Framework package: `@storybook/tanstack-react` (official Storybook framework for TanStack Router and Start) — `Meta`/`StoryObj` imported from it; typed meta: `const meta: Meta<typeof Component> = {...}`.
+- Let Storybook reuse the application Vite config. Add separate configuration only for a verified requirement, and never rewrite dependency code through Vite transforms to fix version incompatibilities.
+- Use native router context and server-function mocks. Put TanStack route settings under `parameters.tanstack.router`.
+- Check the [TanStack integration](https://storybook.js.org/docs/get-started/frameworks/tanstack-react) and [Vite configuration](https://storybook.js.org/docs/builders/vite) before adding configuration.
 - **Stories are centralized under `.storybook/`** (`design-system/`, `components/`, `features/`, `pages/`), discovered relative to `.storybook/`, with shared title constants in `.storybook/story-paths.ts`. MSW via `msw-storybook-addon` for data-touching stories.
 - Storybook-first UI workflow: spike new UI in a story before app code; stories are the UI spec — update them with every UI change and give the story URL when done.
 - Stories never use the localization system. Story files and story data use plain text for all copy. Do not import message functions in a story, and do not add a message for a story. The production components that a story renders keep their own messages. The one exception is a story that shows internationalization itself, such as a locale switch.

@@ -4,6 +4,8 @@
 
 **Domain Module**, **Application Service Module**, and **Adapter Module** name responsibilities, not required folders, suffixes, or TypeScript constructs. A module may be a function, object, class, file, or package with a cohesive public interface. Use the roles at any scale; do not create three layers when the behavior does not need them.
 
+When `cloudflare-backend` applies to a repository, follow `cloudflare-backend` for folder layout (`domain/repositories/`, `application/ports/`, `application/<context>/*.handler.ts`), handler style, and error conventions. Domain Modules and Domain Services never take DI or perform I/O.
+
 The normal dependency and call flow for an operation with application policy or effects is:
 
 ```txt

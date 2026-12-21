@@ -22,14 +22,84 @@ Backends live inside the TanStack Start app: `apps/<app>/src/server/`. No separa
 ```
 server/
 ├── entrypoints/        # functions/ (server fns), queue/, scheduled/, middleware/ — transport only
-├── application/        # message bus, handlers, registry
-├── domain/             # messages/, models/, services/, errors/ — pure, framework-free
-└── infrastructure/     # app-deps.ts, persistence/, auth/, resilience/, external clients
+├── application/        # ports/, <context>/ (same names as domain/), registry.ts
+├── domain/             # <context>/ (one per domain), repositories/, messages.ts — framework-free
+└── infrastructure/     # folders only: <vendor>/, <binding type>/ (workflows, queues, r2…), <technology>/ (postgres, http, csv…), our services, composition-root/
 ```
 
-Dependencies flow inward. Domain imports nothing from other layers — including `Db*` row types from persistence schemas.
+Dependencies flow inward. Domain imports nothing from other layers — including `Db*` row types from persistence schemas and vendor SDK types (`stripe`, `telnyx`, `resend`).
 
-> Standard, not fully practiced: repository interfaces belong in domain (older code keeps them in `infrastructure/persistence/repositories/interfaces.ts`). Apply to new code; don't churn existing files unprompted.
+Port and repository placement (one canonical home):
+- `domain/repositories/` — Aggregate Root repository interfaces only (child tables stay inside the parent aggregate repository; avoid repository-per-table).
+- `application/ports/` — all other outbound port interfaces (external APIs, email, workflows, Durable Objects, R2, cache, crypto, multi-table feature stores, and 1-method operational ports).
+- `infrastructure/<vendor>/` — one folder per vendor or platform (`stripe/`, `telnyx/`, `resend/`, `web-crypto/`). See "Adapters".
+- `application/<context>/` — handlers (`*.handler.ts`, `*.handlers.ts`), DTO mappers (`*.dto.ts`), and shared steps. Handlers never import other `*.handler*.ts` files; share orchestration via a plain module in `application/<context>/`.
+
+### Domain files
+
+The application folders repeat the domain folder names. Each domain file is one of five kinds:
+
+| Suffix | Holds |
+|---|---|
+| `.model.ts` | One aggregate: a class that extends an entity base, or a plain readonly record type with its functions. |
+| `.types.ts` | Value types: branded IDs, Zod schemas, unions, and their constants. No functions and no classes. |
+| `.service.ts` | Pure synchronous domain functions, or a stateless class, plus the types they take and return. Never async I/O ports or DI services. |
+| `.messages.ts` | The domain's commands, events, and queries. |
+| `.errors.ts` | Tagged `AppError` subclasses, and nothing else. An error class never lives in another file. |
+
+- A domain folder is flat, or one level deep. Never deeper.
+- A subfolder holds one aggregate and is named after its model: `<aggregate>/<aggregate>.model.ts`, with that aggregate's types, errors, and services beside it.
+- Files for the whole domain stay at its root: messages, shared errors, and services across aggregates.
+
+### DTO mappers
+
+- A DTO is the contract shape that crosses a boundary. Its schema lives in the shared contracts package, derived from the domain, never the reverse.
+- A function that maps a domain model or a read row to a DTO is named `to<Dto>` and lives in `application/<context>/<model>.dto.ts`. A handler only calls it, even when one handler uses it.
+
+## Domain boundaries
+
+A domain (bounded context) is the area where one model and one vocabulary apply. Decide boundaries before you place code, and get the domain map approved.
+
+### Method
+
+1. **Discover:** list the domain's commands, events and terms. In existing code, read them from the message files and the registry.
+2. **Decompose:** group them with the heuristics below. Weigh several heuristics, never one.
+3. **Define:** write one canvas per domain. The canvases are the domain map.
+4. **Connect:** trace 3 to 5 important scenarios end to end (for example "a user calls and is charged") as message flows. Each step has one clear owner. A scenario that jumps back and forth between two domains shows a wrong boundary.
+
+### Heuristics
+
+- **Language:** a term has one meaning inside a domain. A term with two meanings shows two domains. Terms used together belong together.
+- **Source of change:** group what changes for the same business reason, at the same rate, at the request of the same people.
+- **Business decisions:** a domain owns its rules. A model or message belongs to the domain that makes the decision.
+- **Transactions:** what must change atomically stays in one domain. An aggregate never spans domains.
+- **Strategic type:** classify each domain as core (our advantage), supporting (needed, simple) or generic (solved elsewhere). A generic capability is an adapter for a provider, not a domain.
+- **Private internals:** domains work together through messages and IDs, never through each other's models.
+
+### Canvas (one per domain)
+
+- **Name:** a noun from product language.
+- **Purpose:** one sentence in business language.
+- **Type:** core, supporting or generic.
+- **Language:** the key terms and what they mean here.
+- **Models and decisions:** the aggregates, the rules and the invariants.
+- **Inbound:** the commands, queries and events it handles, with their sources.
+- **Outbound:** the events it publishes, with their subscribers.
+
+### Signs of a wrong boundary
+
+- The purpose needs "and" between unrelated topics.
+- The name is a technology, a vendor, a delivery channel, a screen, or a technical concern.
+- A message file holds messages whose decisions belong to another domain.
+- A domain imports another domain's model internals.
+- Two domains share most terms and messages and always change together.
+- A domain has no model, no rule and no decision, only a few messages.
+
+### Domain map
+
+The domain map is generated from code. To change a boundary, copy the map, edit the copy, and get the diff between the two approved before you move code.
+
+Sources: [DDD Crew Bounded Context Canvas](https://github.com/ddd-crew/bounded-context-canvas), [DDD Starter Modelling Process](https://github.com/ddd-crew/ddd-starter-modelling-process), [Virtual DDD heuristics](https://virtualddd.com/heuristics/).
 
 ## Identify System Entrypoints
 
@@ -52,21 +122,23 @@ Build dependencies at the scope that owns their lifetime: invocation, instance, 
 Pass them through context or explicit arguments.
 
 For example, `src/server.ts` calls `createAppDeps(env, ctx)` for each HTTP, queue, and scheduled invocation.
-`infrastructure/app-deps.ts` owns the dependency graph.
+`infrastructure/composition-root/app-deps.ts` owns the dependency graph. Vendor settings are specs in `<vendor>/<vendor>.config.ts`; the composition root parses them.
 
 Keep construction separate from application policy.
 Inner services receive dependencies; they do not construct providers or retrieve runtime bindings.
 
-## DI — AppDeps Composition Root
+## DI — Composition Root and Narrow Handler Ports
 
-Keep application wiring in `infrastructure/app-deps.ts`; bootstrap code supplies its runtime inputs.
+Keep concrete adapter wiring in `infrastructure/composition-root/app-deps.ts` (or per-runtime container files). Bootstrap code supplies runtime inputs; inner layers never import the composition root.
 
-- `createAppDeps(env, ctx)` builds repos, services, gateways; services lazily memoized with `once()`.
-- Bootstrap supplies `AppDeps` through request context or the project's composition middleware: `context.deps.services.messageBus()`.
-- Handler signature: `(message, deps: AppDeps) => Promise<TResult>`.
-- `once()`-memoized services must not capture transaction-scoped repos — they outlive any tx.
-- **Every entry is a client for something outside the process** — database, queue, Durable Object, Workflow, external API. Group them: `services` (clients wrapped in our interfaces, e.g. `queueClient(): IQueueClient`), `clients` (raw SDK clients), `dos` (Durable Object clients), `workflows`. Never a raw binding type in the interface.
-- **A rule is not a dep, data is not a dep.** A policy object (`DestinationPolicy`, `RateTable`, allow-lists, config-fed decisions) belongs in the domain as a pure function; the handler reads its inputs from the database via `readDb` and calls it. Named after a message kind (`commands()`) is always wrong — name the capability.
+- **Narrow consumer-owned ports:** Every handler declares its own narrow `*Deps` type in `application/` using ports from `domain/repositories/` or `application/ports/`. Never import `AppDeps` from `infrastructure/` into `application/` or pass a shared mega-bag to handlers. TypeScript structural typing wires the concrete container at the composition root.
+- **No raw platform values on handler deps:** Never expose `env: Env`, `ExecutionContext`, or raw bindings on handler deps. Parse configuration once into a typed `ApplicationConfig` object at the composition root.
+- **One container per runtime scope:** Never put Durable Object-only dependencies (such as DO storage repositories or socket state) onto the Worker's shared container as throwing getters. Give each stateful Durable Object its own scoped container and bus.
+- **One repository set** `[detect better-ship ≥ 0.83, Postgres]`: build `Repositories` once per database and expose it as `deps.persistence.repos()`. Inside `uow.run(...)` it uses the open transaction. Outside, it only reads; a write panics before it sends SQL. Never split it into read and write sets. Never include a raw database handle (`db`) on `Repositories`.
+- **Same database object:** build the repositories, the `PostgresTransaction`, and the `PostgresMessageStore` on the same `db` object. A repository built on another database panics inside `run`, and the typechecker does not catch it. This also applies to test fixtures.
+- **Lazy memoization:** `once()`-memoized adapters must not capture a transaction handle — they outlive any transaction.
+- **Every injected port wraps an external boundary:** database, queue, Durable Object, Workflow, external API, or clock (`now`). Domain services are the only injected deps without I/O. Never inject raw binding types.
+- **Domain services are deps; plain rules are not:** A domain service (`CallAdmissionService`, `CallChargeService`) is pure domain code. The composition root builds it with its rules and injects it in `deps.services`. Never inject a bare rule table or rule constant (`ADMISSION_RULES`, `RateTable`); the domain service holds it. Never name a capability after a message kind (`commands()`).
 
 The application returns a bare value, and a failure throws.
 
@@ -188,52 +260,68 @@ export const createProductSchema = baseCommandSchema.extend({
 
 One registry file (`application/registry/registry.ts` or `application/handlers/registry.ts`) wires names to handlers; `satisfies CommandRegistry / QueryRegistry` makes the compiler prove exhaustiveness. If the compiler doesn't error when you add a message, it isn't wired.
 
-```typescript
-export const COMMAND_HANDLERS = {
-  CreateProduct: createProduct,
-} satisfies CommandRegistry
+`[detect better-ship registry]`: each event maps to a record of subscriptions keyed by subscription ID. The bus scopes each subscription's receipt to `${event.id}:${subscriptionId}`, so a subscription ID is permanent: renaming it re-runs the subscriber for redelivered events.
 
-export const EVENT_HANDLERS: EventRegistry = {
-  ProductCreated: [
-    { id: 'project-product-view',  mode: 'state',  handle: projectProductView },
-    { id: 'track-product-created', mode: 'effect', handle: trackProductCreated },
-  ],
-}
+```typescript
+export const registry = {
+  commands: { CreateProduct: createProduct },
+  queries: { GetProduct: getProduct },
+  events: {
+    ProductCreated: { projectProductView, startOnboarding, trackProductCreated },
+  },
+} satisfies MessageRegistry<typeof messages, RegistryDeps, QueryDeps>
 ```
 
-### State vs effect subscribers — the load-bearing dispatch rule
+### Subscriber roles (guidance)
 
-The species test for every event subscriber: **does it write our DB?**
+Use these three roles as a mental model, not a registry field or a strict rule. Aim for one role per subscriber. Standard DDD separates projections and policies; `effect` is informal shorthand for an external call.
 
-| Kind | Runs in | Idempotency | For |
+| Role | Transaction | Idempotency | Typical work |
 |---|---|---|---|
-| `state` | its own per-subscriber UoW | receipt keyed by event id (+ subscriber id) | DB writes: projections, denormalizations |
-| `effect` | no tx, no claim | idempotency key delegated to the target system | analytics, email, external APIs |
+| `projection` | its own `deps.uow.run` | the bus-scoped receipt | DB writes to read tables, projections, or an aggregate reacting to the event |
+| `policy` | none | the keyed command it sends | reacts to a domain fact by sending a follow-up command or starting a Workflow |
+| `effect` | none | an idempotency key on the target system | analytics, email, cache purge, or other external API calls |
 
-A failing `state` subscriber rolls back only its own UoW. An `effect` subscriber must be safe to re-run — never wrap an effect in a DB claim (claim-then-effect loses the effect on crash; effect-then-claim leaves an orphan window). A subscriber that does both → split it.
-
-`[detect registry.ts]` wiring: newer generation registers subscriber objects `{ id, mode, handle }` and the dispatch machinery opens each state subscriber's UoW; older generation registers plain `(event, deps)` functions, each state subscriber opening its own UoW keyed off the event id.
+A failing `projection` rolls back only its own transaction. An `effect` subscriber must be safe to re-run; rely on an idempotency key at the provider rather than a DB receipt alone. Never hold a transaction open across an external call. When a subscriber both writes Postgres and calls an external API, follow **Intent, effect, outcome** below. Split it via a queued command or follow-up event when a step needs its own retry or second transaction.
 
 ## Message Bus
 
-Single choke point from typed message to handler; the bus **routes**, it does not open transactions. Event subscribers run in parallel (`Promise.allSettled`) — one failure doesn't abort siblings. Duplicate handling: `DuplicateMessageError` from an event subscriber → swallowed as success; from a command → rethrown to the caller; the queue consumer acks duplicates as skip.
+Single choke point from typed message to handler; the bus **routes**, it does not open transactions. Event subscriptions run one after another so one transaction finishes before the next starts. Every subscription still runs when one fails; one failure rethrows as is, and two or more throw one `AggregateError`. `UnitOfWork` handles duplicates (see below), not the bus.
 
 ## Unit of Work
 
-**Command handlers open the UoW** (not the bus): `deps.uow.run(messageId, (repos, emit) => …)` — tx-scoped repos plus an `emit` for domain events. Event `state` subscribers get their own per-subscriber UoW (opened per the generation's wiring, above). One atomic scope does, in order:
+`[detect better-ship ≥ 0.67]`: the composition root holds an `IRootUnitOfWork`. `new MessageBus(deps, rootUow, registry)` scopes it to each message and passes the scoped `deps.uow` to the handler. `deps` never holds `uow` itself.
 
-1. **Claim receipt** — insert `message.id` into `message_receipts`; conflict → `DuplicateMessageError`.
+- The receipt key is `command.id` for a command and `${event.id}:${subscriptionId}` for a subscription. The handler never passes a key: `deps.uow.run(async () => { const repos = deps.persistence.repos(); … })`.
+- A read before `run` holds no lock after it returns. Load the model again inside `run` before you change it.
+- **One transaction per handler.** A second `run` in one invocation throws `UnitOfWorkAlreadyUsedError`. Application code never imports `IRootUnitOfWork` or `UnitOfWork`; enforce it with a lint rule.
+- A duplicate receipt skips the work and resolves the stored value.
+
+One transaction does, in order:
+
+1. **Claim receipt** — insert the scoped key into the receipts table.
 2. **Handler writes.**
-3. **Persist emitted events to `message_outbox`** — state change and events commit or roll back together.
+3. **Persist emitted events to the outbox** — state change and events commit or roll back together. With `subscribedEvents`, the outbox keeps only events that have a subscriber.
 4. **Commit.**
 
 `[detect unit-of-work implementation]`:
-- **D1**: no interactive transactions — receipt + writes + outbox staged into one `db.batch()`, committed with retry; receipt UNIQUE violation → `DuplicateMessageError`.
-- **Postgres**: real tx; a thrown error rolls it back, branded `Tx` type, events collected via AsyncLocalStorage.
+- **D1**: no interactive transactions — receipt + writes + outbox staged into one `db.batch()`, committed with retry.
+- **Postgres**: real tx; a thrown error rolls it back. Repositories find the open transaction, and events are collected, via AsyncLocalStorage.
+
+### Intent, effect, outcome
+
+A handler with an external effect has one of three shapes:
+
+1. **One write.** Load, decide, save in one `run`.
+2. **Effect, then one write.** Call the provider with an idempotency key, then record the outcome in one `run`. A retry repeats the call; the provider returns the same result. Guard the outcome write by entity state, not by the receipt, so a late message cannot overwrite a later result.
+3. **More steps.** A further step that needs its own transaction becomes a keyed command sent through the queue. The handler never opens a second transaction for it.
+
+When the handler must not claim its own receipt yet (for example, the outcome is not final and a replay must run again), it writes nothing and returns, or sends the command that owns the other work.
 
 Transaction rules:
 - **No cross-boundary I/O inside a tx** — no fetch/queue/R2 while holding a connection (Hyperdrive pool exhaustion).
-- One aggregate per tx. Retry the whole UoW at the caller boundary. Never nest UoWs.
+- **One aggregate per tx by default.** Retry the whole UoW at the caller boundary. Never nest UoWs. A multi-aggregate transaction (such as atomic balance + call-charge updates) requires an explicit ADR documenting the lock order.
+- **No ambient `new Date()` in handlers or domain.** Read time from the injected clock (`deps.now()` / `clock.now()`) and pass explicit `at: Date` arguments into domain methods.
 - **Postgres: one connection per invocation.** Parallel units of work wait for each other's transaction. A read outside the transaction (`readDb`) inside a unit of work waits on its own connection; the adapter throws instead of hanging.
 - Queries bypass UoW entirely; the read path may skip repositories — query handlers can do inline Drizzle `select({...})` → DTO. The DTO is a product resource, not a row. Do not leak a storage accident. Keep expensive associations off unless the caller asks.
 
@@ -245,7 +333,7 @@ Events in `message_outbox` are delivered by a relay, not by the request: a sweep
 
 Everything that mutates must be idempotent. Three layers:
 
-1. **Message receipts** — automatic via UoW (above). Safe to retry commands / redeliver events.
+1. **Message receipts** — automatic via the bus-scoped unit of work (above). Safe to retry commands and redeliver events. A command without a stable ID gets no deduplication, so every command with an idempotency need is keyed.
 2. **External side effects** — pass idempotency keys derived from stable operation properties:
    ```typescript
    await stripe.charges.create({ amount }, { idempotencyKey: `${runId}-${nodeId}` })
@@ -253,12 +341,37 @@ Everything that mutates must be idempotent. Three layers:
    Webhook-driven messages reuse the provider's key as the message id (`stripe:event:evt_123`).
 3. **DB level** — atomic insert, not check-then-insert: `.onConflictDoNothing()` / `.onConflictDoUpdate()`. No TOCTOU window.
 
+## Adapters
+
+An adapter is the anti-corruption layer (Evans) between a vendor and the application: it implements a port and translates the vendor's shapes into ours. Sources: Cockburn (hexagonal ports by purpose), Evans (anti-corruption layer = adapter + translator), Freeman & Pryce (a thin adapter layer over third-party APIs).
+
+| Kind | File | Name |
+|---|---|---|
+| Port | `application/ports/<capability>.ts` | `I<Capability>`, named by what the application needs from the outside system, never by vendor or technology (`ICheckout`, `IProviderBilling`, `IAdsReports`, not `IStripe…`, `IGoogle…`, or `I…Api`) |
+| Adapter | `infrastructure/<vendor>/<vendor>-<capability>.ts` | `<Vendor><Capability> implements I<Capability>`, one adapter per file |
+| Webhook verifier | `infrastructure/<vendor>/<vendor>-webhook-verifier.ts` | `<Vendor>WebhookVerifier`: the inbound adapter; the API route calls it to verify a webhook and map it into our command |
+| API client | `infrastructure/<vendor>/<vendor>-api-client.ts` | `<Vendor>ApiClient`, only when the vendor has no SDK |
+| Mapper | `infrastructure/<vendor>/<vendor>-<topic>.mapper.ts` | `to<Type>`, both directions; a private function in the adapter when one adapter uses it |
+| Wire schema | `infrastructure/<vendor>/<vendor>-<topic>.schema.ts` | Zod schemas for vendor payloads without SDK types (webhooks) |
+| Errors | `infrastructure/<vendor>/<vendor>.errors.ts` | `<Vendor><Problem>Error` |
+| Config | `infrastructure/<vendor>/<vendor>.config.ts` | per-environment vendor values |
+
+- **A port speaks only our types**: domain types, or types the port file defines in our terms. Never SDK types, vendor field names (snake_case), or raw metadata bags. The adapter maps once; handlers and the domain never parse vendor data.
+- **What, who, how:** the method names what is fetched (`findCallCostsBetween`); the port names the outside system asked (`IProviderBilling`); the adapter and API client hold how (HTTP, SDK). "Api" names how, so it never ends a port name. "Client" ends a port name only for our own Cloudflare binding, such as a Workflow or Durable Object client.
+- Every adapter method: build the vendor request from our arguments → call the SDK or API client → map the answer with a mapper and turn vendor failures into our errors.
+- A vendor may implement several ports; a port may have several vendors (`GoogleContactsProvider`, `MicrosoftContactsProvider`). The SDK client is built once at the composition root and injected.
+- An adapter that wraps another of our ports, not a vendor, has no vendor in its name (`RateFileReader`).
+- An adapter never imports another adapter. Inbound webhooks: the API route calls `<Vendor>WebhookVerifier`, which verifies and maps the payload into our command.
+- Outbound DTO mappers (`*.dto.ts`, application) and inbound mappers (`*.mapper.ts`, infrastructure) are the only mapping homes.
+
 ## Repositories
 
 Writes and entity reads go through repositories.
 
-- **Closed method list**: `byId` / `findByX` / `insert` / `save` / `delete`. No generic `update(id, fields)`.
-- `insert` ≠ `save`: insert fails on existing (`AlreadyExists`); save is version-guarded (`RevisionConflictError` on stale version).
+- **A repository persists one model** (an aggregate class or a plain type) and only loads or stores it. Method names start with `find`, `get`, `list`, `count`, `sum`, `has`, `insert`, `save`, or `delete`. No generic `update(id, fields)` and no business rules or state transitions in SQL: load the model, decide in the domain, then `save`.
+- **One interface per model:** `I<Model>Repository` holds its reads and writes. Handlers depend on a `Pick` of the repositories they use.
+- **Every statement goes through the base class** `[detect BasePostgresRepository]`: `this.read(operation, (db) => …)` for reads, `this.write((tx) => …)` for writes. Use only the handle that the callback receives.
+- **Concurrency guard required:** `insert` fails on existing (`AlreadyExists`). Every stateful aggregate repository guards `save` with either optimistic `version` (`RevisionConflictError` on stale version) or pessimistic `SELECT ... FOR UPDATE` on `find`. Blind `UPDATE ... WHERE id = $1` on a stateful aggregate is forbidden. Every repository that persists an aggregate dispatches its raised events on `insert`, `save`, and `delete`.
 - Choose the insert type for each aggregate before you write the handler. Never check, then insert: two concurrent requests both pass the check.
   - **Created once:** a repeat is a mistake. `insert` fails with `AlreadyExists`, and the caller reports it.
   - **Natural key, repeatable arrival:** the same input must return the same aggregate, such as a file identified by its hash. `insert` runs `ON CONFLICT (key) DO NOTHING RETURNING id`, then reads the existing ID. It returns the ID and dispatches events only for a new row. The handler returns the ID and does not report "new" or "existing".
@@ -271,19 +384,20 @@ Writes and entity reads go through repositories.
 - **Drizzle, never raw SQL in handlers.** Raw SQL only when Drizzle can't express the query — documented in the repo.
 
 ```typescript
-export class ProductRepository implements IProductRepository {
-  async byId(id: ProductId, userId: UserId): Promise<Product | null> {
-    const row = await this.db.query.product.findFirst({
-      where: and(eq(product.id, id), eq(product.userId, userId)),
-    })
+export class ProductRepository extends PostgresRepository implements IProductRepository {
+  async find(id: ProductId, userId: UserId): Promise<Product | null> {
+    const row = await this.read('find product', (db) =>
+      db.query.product.findFirst({
+        where: and(eq(product.id, id), eq(product.userId, userId)),
+      }),
+    )
     return row === undefined ? null : this.toDomain(row)
   }
 
   private toDomain(row: DbProduct): Product {
     return Product.restore({
       id: row.id,
-      name: row.name,
-      state: { status: row.status },
+      state: { status: row.status, name: row.name },
     })
   }
 }
@@ -297,118 +411,105 @@ sqliteTable('t', { ... }, (t) => [index('idx').on(t.col)])
 
 ## Domain Entities
 
-Entity pattern only where there's identity + state transitions + invariants; plain types otherwise.
+Choose the model kind by behavior:
 
-- Base `Entity`: `addEvent` / `collectEvents` / `clearEvents`; serialization via `toPlainObject()`.
-- A persisted entity exposes `toPlainObject(): EntityData` and `static restore(data: EntityData): Entity`.
-- `restore` accepts the exact type that `toPlainObject` returns.
-- Use a private constructor. Validate key business invariants in the constructor or in one shared assertion that it calls.
-- Do not repeat Zod validation from HTTP or I/O boundaries in the domain model.
-- Do not repeat database type, nullability, or constraint checks in the domain model.
-- Domain assertions augment boundary validation with rules that the type and database schema cannot express.
-- `create`, `restore`, and state transitions must use the same invariant validation.
-- `restore` rebuilds domain state without emitting domain events.
-- Domain entities must not import database types or expose `fromPersistence` and `toPersistence` methods.
-- `static create(...)` throws a domain error on an invariant violation.
+| Behavior | Kind |
+|---|---|
+| Commands change its state after creation | `EntityV2` aggregate |
+| Written once, or replaced whole; no command, no event | plain readonly type |
+
+An `EntityV2` aggregate declares an initial state, such as `"new"`, that lives only in memory, and a closing state, such as `"deleted"`, when it can be deleted. These are real states, not fake statuses. Never emit an event that no subscriber reads.
+
+Rules for both kinds:
+- Do not repeat Zod validation from HTTP or I/O boundaries, or database type, nullability, or constraint checks. Domain rules cover only what types and the schema cannot express.
+- No database types, `fromPersistence`, or `toPersistence` in the domain.
+- Time comes in as an argument (`at: Date`), never `new Date()`.
+
+### EntityV2 aggregate
+
+`[detect better-ship EntityV2]`. State-stored: the repository saves the data, never an event log. Nothing replays events.
+
+1. **Data** is `{ id, state }` and nothing else (better-ship ≥ 0.73: `EntityV2<TId, TState, TCommand, TEvent>`). Every fact that a command sets lives in `state`, including a fact set at creation, so an event writes it. `state` is one tagged union on `status` with one member per status; each member writes out all its fields, and repeating shared fields is fine. Never merge statuses into one member (`status: 'a' | 'b'`) or split the union into group types.
+2. **Entity command** is plain data with a `name`, local to the model file, not a bus message. It carries its time, such as `at`. All commands form one union, each member written inline with one literal `name`; no separate named command types.
+3. **The model file owns its types.** Write the state, the command union, and value types such as a source out in full. Never derive them from a message (`Event['field']`) or with `Exclude` / `Extract`. A helper is a private static method of the class, never a top-level function.
+4. **Command method.** A public method calls `this.execute({ name, … })`. It returns `void`, or a named reply only when a caller reads one. It never returns events.
+5. **`decide`** maps each command name to `(data, command) => events`. It is pure. `[]` means nothing changes; a repeat or a race returns `[]`. A refusal throws a tagged `AppError` subclass for what a caller can cause, such as a business rule. Annotate with `satisfies Decide<Id, State, Command, Event>`.
+6. **`evolve`** maps each event name to `(state, event) => state`. It is the only writer of state and cannot refuse. Annotate with `satisfies Evolve<State, Event>`.
+7. **`invariants()`** returns named rules that hold in every state. Override it only for a rule that spans fields or statuses. `execute` and the constructor check it; a broken rule is a defect that only a bug or a bad row causes.
+8. **Creation** is one static call, such as `CallerId.add(id, …, at)`. It builds the initial state, such as `{ status: 'new' }`, runs the creation command, and returns the model; the command's event's `evolve` writes the whole first state. The handler passes in the new id (`XId.create()`), the time, and any data a rule needs, such as the provider's other caller IDs; the model decides from them. The handler then calls `repo.insert(model)`, which fails with `AlreadyExists` on a race. No repository stores the initial state.
+9. **Change.** The handler calls `repo.find(id)`, throws `NotFound` on `null`, calls the method, then calls `repo.save(model)`. A rule whose status check already narrows `state` needs nothing more. A getter or `evolve` handler that reads a created field narrows with one private static method that panics on the initial or closing state: only a code bug reaches it. The repository maps rows to `state` and back, and panics on the initial state in `toRow`.
+10. **Deletion.** `model.delete(at)` raises the event and moves `state` to the closing state, such as `{ status: 'deleted' }`. The handler then calls `repo.delete(model)`, which removes the row. Policy such as "deleting a missing row is fine" stays in the handler.
+11. **`restore(data)`** accepts exactly what `toPlainObject()` returns. The constructor is private.
+12. **Events** have an explicit schema in the messages file. The repository dispatches raised events after `insert`, `save`, and `delete`.
+13. **Tests.** Unit-test each command in memory: start from the creation call or `restore(data)`, run the command, assert the events (or the typed refusal) and the new state. Also assert that a saved model loads back the same, and that loading raises no event: `restore(model.toPlainObject())` equals the model and `collectEvents()` is empty. A load that raised events would send old events again on the next `save`.
+14. **Lint.** `anti-slop` checks rules 1 to 3 in every file with an `EntityV2` class: `entity-state-one-status-per-variant`, `entity-command-one-name-per-variant`, `entity-model-no-derived-types`, and `entity-model-no-top-level-functions`.
 
 ```typescript
-export class Product extends Entity {
-  private constructor(private readonly data: ProductData) {
-    super()
-    assertValidProduct(data)
+type ProfileState =
+  | { readonly status: 'new' }
+  | { readonly status: 'registered'; readonly credentialId: CredentialId; readonly maxCallSeconds: MaxCallSeconds }
+type ProfileCommand =
+  | { readonly name: 'Register'; readonly credentialId: CredentialId; readonly maxCallSeconds: MaxCallSeconds; readonly at: Date }
+  | { readonly name: 'SetMaxCallLength'; readonly seconds: MaxCallSeconds; readonly at: Date }
+type ProfileEvent = ProfileRegistered | MaxCallLengthChanged
+
+export class CallingProfile extends EntityV2<UserId, ProfileState, ProfileCommand, ProfileEvent> {
+  private constructor(data: EntityV2Data<UserId, ProfileState>) {
+    super(data)
+  }
+  static register(id: UserId, credentialId: CredentialId, maxCallSeconds: MaxCallSeconds, at: Date): CallingProfile {
+    const profile = new CallingProfile({ id, state: { status: 'new' } })
+    profile.execute({ name: 'Register', credentialId, maxCallSeconds, at })
+    return profile
+  }
+  static restore(data: EntityV2Data<UserId, ProfileState>): CallingProfile {
+    return new CallingProfile(data)
   }
 
-  static restore(data: ProductData): Product {
-    return new Product(data)
+  // Only a code bug runs a change on a profile that was never registered.
+  private static registered(state: ProfileState) {
+    if (state.status !== 'registered') return panic(`A ${state.status} profile has no settings`)
+    return state
   }
 
-  toPlainObject(): ProductData {
-    return { ...this.data }
+  setMaxCallLength(seconds: MaxCallSeconds, at: Date): void {
+    this.execute({ name: 'SetMaxCallLength', seconds, at })
   }
-}
-```
 
-### Entity generations
+  protected readonly decide = {
+    Register: (data, command) => [messages.events.ProfileRegistered({ userId: data.id, credentialId: command.credentialId, maxCallSeconds: command.maxCallSeconds, occurredAt: toTimestamptz(command.at) })],
+    SetMaxCallLength: (data, command) => {
+      if (command.seconds === CallingProfile.registered(data.state).maxCallSeconds) return []
+      return [messages.events.MaxCallLengthChanged({ userId: data.id, maxCallSeconds: command.seconds, occurredAt: toTimestamptz(command.at) })]
+    },
+  } satisfies Decide<UserId, ProfileState, ProfileCommand, ProfileEvent>
 
-Two generations exist. Write new entities and refactored commands as event-folded entities. Do not mix both styles in one command.
-
-Both generations are state-stored: the repository saves the state, never an event log. `decide`, `evolve`, and `apply` only make each state change explicit. This is not event sourcing; nothing replays events to rebuild state.
-
-**Event-folded entity (current).** It extends `EvolvingEntity` (`domain/evolving-entity.ts`). Reference: `VoiceAgentConversation`.
-
-1. **State** is a tagged union on `status`. Each fact exists only in the status that has it. State holds only the facts `decide` needs. Put facts for reporting in a view.
-2. **Command method.** A public method calls `this.apply(this.decide.X(...))` and returns a named reply only when the handler or caller reads it; otherwise `void`. It never returns events.
-3. **Reply.** Make the reply after `apply`, from the decided events and the new state. Never check a rule again in the command method.
-4. **`decide`** is a private map with one rule for each command. It reads only the entity's state and its arguments. Time and outside facts come in as arguments, such as `now`. It returns events from `createEvent`. An empty list means "nothing to do", not a rejection.
-5. **Rejection.** A rejection means the caller is wrong. `decide` throws a tagged `AppError` subclass, and the handler catches it with `instanceof`. A normal repeat or race does not throw.
-6. **`evolve`** is a protected map with one handler for each event: `satisfies Evolve<State, Event>`. It is the only writer of state after `create`. It cannot refuse. A narrowing helper, such as `mustBeLive`, throws a tagged defect error for a wrong state, because only a defect in `decide` gets there.
-7. **`apply`** folds each event into the state in array order, then raises it with `addEvent`.
-8. **`create()`** returns the initial state and raises no event. Creation becomes a command only when a subscriber needs its event or the creation can be refused.
-9. **Events.** Each event is a `DomainEvent` with an explicit schema in the messages file. A Postgres repository dispatches raised events to the outbox. Durable Object storage has no outbox, so its events stay in memory.
-10. **Queries** stay plain read-only methods. Add a view only for a question across many aggregates, or in another shape.
-
-```typescript
-// 1. Each fact exists only in its status.
-type ConversationState =
-  | { status: 'starting' }
-  | { status: 'live'; currentSessionId: VoiceAgentSessionId; greetedAt: Timestamptz | null }
-  | { status: 'ending'; reason: string; speechEndsAt: Timestamptz }
-
-// 2–3. The command applies the decided events; the reply reads the events, then the state.
-endConversation(at: Date, reason: string, speechEndsAt: Date): EndConversationReply {
-  const events = this.apply(this.decide.EndConversation(at, reason, speechEndsAt))
-  if (events.length > 0) return { kind: 'ending' }
-  return this.isEnding ? { kind: 'alreadyEnding' } : { kind: 'notLive' }
+  protected readonly evolve = {
+    ProfileRegistered: (_, event) => ({ status: 'registered', credentialId: event.credentialId, maxCallSeconds: event.maxCallSeconds }),
+    MaxCallLengthChanged: (state, event) => ({ ...CallingProfile.registered(state), maxCallSeconds: event.maxCallSeconds }),
+  } satisfies Evolve<ProfileState, ProfileEvent>
 }
 
-// 4. decide: state and arguments in, events out.
-private readonly decide = {
-  EndConversation: (at: Date, reason: string, speechEndsAt: Date): EndRequested[] =>
-    this.data.state.status === 'live'
-      ? [createEvent('EndRequested', { callId: this.id, reason, occurredAt: toTimestamptz(at), speechEndsAt: toTimestamptz(speechEndsAt) })]
-      : [],
-}
-
-// 6. evolve: a status change builds the new state; the helper throws a tagged defect error.
-protected readonly evolve = {
-  EndRequested: (state, event) => ({
-    status: 'ending',
-    currentConversationId: this.mustBeLive(state).currentConversationId,
-    reason: event.reason,
-    speechEndsAt: event.speechEndsAt,
-  }),
-} satisfies Evolve<ConversationState, ConversationEvent>
+// handler: creation
+const profile = CallingProfile.register(command.userId, command.credentialId, command.maxCallSeconds, deps.now())
+await repos.callingProfiles.insert(profile)
 ```
 
-**Legacy entity.** Its methods write state directly and return a tagged outcome union. Keep these rules when you touch one without a refactor. Do not write new entities this way.
+### Plain readonly type
 
-1. The method checks the rule and applies the change. A handler never calls an `is…` check and then a separate `record…` method.
-2. The method returns a tagged outcome union. A repeat returns an "already" value. A wrong state returns a refusal. Never return `void` with a silent `return`.
-3. A decision about the entity's own state is an outcome, not a handler branch. The handler maps the outcome to save, log, or reply.
-4. A pure query (`is…Due`, `to…Request`) changes nothing. Keep it public only when a handler needs it without a change.
+For a record with no behavior after creation, such as setup data or a provider rate.
 
-```typescript
-export type MarkLiveOutcome =
-  | { readonly kind: 'live' }
-  | { readonly kind: 'alreadyLive' }
-  | { readonly kind: 'archived' }
+1. **Model:** `export type X = { readonly … }`. No class, getters, `restore`, or `toPlainObject`.
+2. **Creation:** a pure domain function (such as `toX(input, at)`) only when it derives a field or checks a rule. Otherwise the handler builds the object literal.
+3. **Rules:** pure functions in the same domain file.
+4. **Repository:** `insert` and `find` take and return the type. No `toDomain` class, no `dispatchEvents`.
+5. **Events:** the model raises none. If a subscriber needs the fact, the handler emits it with `deps.events.emit` inside its transaction.
 
-markLive(at: Date): MarkLiveOutcome {
-  if (this.status === 'live') return { kind: 'alreadyLive' }
-  if (this.status === 'archived') return { kind: 'archived' }
-  this.status = 'live'
-  this.updatedAt = at
-  return { kind: 'live' }
-}
-```
+Data owned by an aggregate but never changed with it, such as one call's setup text, stays a separate plain record when no rule spans both. Merging it would load and lock it on every aggregate read.
 
-The handler saves only when the state changed:
+### Legacy entities
 
-```typescript
-const outcome = playbook.markLive(now)
-if (outcome.kind === 'archived') return { kind: 'archived' }
-if (outcome.kind === 'live') repository.save(playbook)
-```
+`Entity` and a local `EvolvingEntity` are deprecated. Migrate a model to EntityV2 or a plain type when you change its commands; do not add a command to a legacy class. Mark each remaining use with `// oxlint-disable-next-line typescript/no-deprecated -- migrating to EntityV2`.
 
 ## `/core` Package Boundary
 
@@ -488,32 +589,13 @@ Migrations: each change = new migration, unique tag, append-only — never edit 
 ]
 ```
 
-### Containers
-
-Reference usage: a Python service (uv/pyproject) in its own app dir; the Start app's wrangler `containers` entry points at its Dockerfile with a supervising DO (`class_name`), Sentry-instrumented. Linux/amd64 only; images upload to Cloudflare Registry.
-
 ### Workers KV
 
 Before adding, reviewing, or tuning a KV key, read [workers KV](references/workers-kv.md): long `cacheTtl` on keys that never change, versioned keys, shared keys, one read per request, write at publish time.
 
-### Remote bindings
+### Platform and CLI notes
 
-`"remote": true` on a binding connects local dev to deployed resources (billing applies). Supported: AI, D1, KV, R2, Queues, Vectorize, Workflows. Local-only: Durable Objects, Hyperdrive, Rate Limiting. Vitest always uses local simulations.
-
-### Typegen
-
-Run the project's `cf-typegen` script after configuration or binding changes. Never edit generated types.
-Plain `wrangler types` combines configured environments into strict unions and emits `Cloudflare.<EnvName>Env`.
-Use `--env` only when generating for one environment intentionally. Never hide differences with `--strict-vars=false`.
-For cross-Worker RPC, pass the caller and every bound Worker configuration with repeated `-c` flags.
-Keep required binding names in each environment so Wrangler resolves `Service<typeof Entrypoint>` without casts.
-
-### Local Explorer API
-
-Cloudflare Vite exposes local resources at `http://localhost:<project-port>/cdn-cgi/explorer/api`.
-Discover the active project URL from configuration or process output. Never assume a shared port.
-Fetch the OpenAPI schema from that API root before using it. Use only documented operations.
-
+For Containers, remote bindings, `wrangler types` / `cf-typegen`, Local Explorer API, and MCP server config, read [platform notes](references/platform-notes.md).
 Read the `cloudflare`, `durable-objects`, `wrangler`, or `workers-best-practices` skill for platform changes in its scope.
 
 ### Deployment
@@ -552,18 +634,4 @@ To measure the speed or failures of a deployed Worker, read [measure a Worker](r
 ## Standards Not Yet Practiced (apply to new code; don't churn existing)
 
 - **List pagination** on new list endpoints. Use the Published contracts rule: offset envelope for small user-scoped lists; cursor + `next` for unbounded collections.
-- Repository interfaces in domain.
 - Branded IDs on every message payload (legacy payloads have plain strings).
-
-## MCP Server Config
-
-MCP tool input and output schemas are published contracts. Change them with overlap, warn, then remove.
-
-```bash
-claude mcp add --transport http <name> <url> --header "Authorization: Bearer <token>"
-```
-
-Windows npx servers need the `cmd /c` wrapper:
-```json
-{ "command": "cmd", "args": ["/c", "npx", "-y", "@package/name"] }
-```
